@@ -1,4 +1,4 @@
-param([string]$ShotPath)
+﻿param([string]$ShotPath)
 
 # ShotPath 参数校验：确保输出目录存在且可写
 if ($ShotPath) {
@@ -49,7 +49,51 @@ function Find-YyRoot {
     return 'D:\语音软件\duowan\yy'
 }
 
-$YyRoot   = Find-YyRoot
+# 更彻底的搜索：先读注册表，再扫全盘常见路径，找到 YY.exe 或 Launcher.xml 即返回
+# 找到后保存到脚本目录的 YY路径.txt，下次启动自动读取
+function Search-YyPath {
+    $cands = New-Object System.Collections.ArrayList
+    try {
+        $inst = (Get-ItemProperty -LiteralPath 'HKCU:\SOFTWARE\duowan\yy' -ErrorAction Stop).InstallDir
+        if ($inst) { [void]$cands.Add((Split-Path -Parent ($inst.TrimEnd('\'))) ) }
+    } catch {}
+    # 注册表没命中就扫全盘常见路径
+    if ($cands.Count -eq 0) {
+        foreach ($c in @('D:\语音软件\duowan\yy', 'C:\Program Files (x86)\duowan\yy', 'C:\Program Files\duowan\yy', 'D:\Program Files (x86)\duowan\yy')) {
+            [void]$cands.Add($c)
+        }
+    }
+    # 再扫 D 盘和 C 盘的 duowan\yy 目录（不限定父路径）
+    foreach ($drive in @('D:\', 'C:\')) {
+        if (Test-Path -LiteralPath $drive) {
+            try {
+                $dirs = @(Get-ChildItem -LiteralPath $drive -Directory -Force -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -eq 'duowan' } |
+                    ForEach-Object { Join-Path $_.FullName 'yy' })
+                foreach ($d in $dirs) { [void]$cands.Add($d) }
+            } catch {}
+        }
+    }
+    foreach ($c in $cands) { if ($c -and (Test-Path -LiteralPath (Join-Path $c 'YY.exe'))) { return $c } }
+    foreach ($c in $cands) { if ($c -and (Test-Path -LiteralPath (Join-Path $c 'Launcher.xml'))) { return $c } }
+
+    # 都没找到，尝试读取上次保存的路径
+    $savedPath = Join-Path $Root 'YY路径.txt'
+    if (Test-Path -LiteralPath $savedPath) {
+        $saved = (Get-Content -LiteralPath $savedPath -ErrorAction SilentlyContinue | Select-Object -First 1).Trim()
+        if ($saved -and (Test-Path -LiteralPath $saved)) { return $saved }
+    }
+    return $null
+}
+
+# 启动时先自动检测 YY 位置，如果上次保存过路径就用保存的
+$YyRoot = Find-YyRoot
+$savedPath = Join-Path $Root 'YY路径.txt'
+if (Test-Path -LiteralPath $savedPath) {
+    $saved = (Get-Content -LiteralPath $savedPath -ErrorAction SilentlyContinue | Select-Object -First 1).Trim()
+    if ($saved -and (Test-Path -LiteralPath $saved)) { $YyRoot = $saved }
+}
+
 $DataRoot = Join-Path $env:APPDATA "duowan\yy"
 $LogFile  = Join-Path $Root "操作日志.txt"
 $script:state = $null
@@ -387,7 +431,7 @@ $title.Bounds = New-Object System.Drawing.Rectangle(28, 16, 400, 40)
 $head.Controls.Add($title)
 
 $sub = New-Object System.Windows.Forms.Label
-$sub.Text = "清理旧版本文件夹 · 移除广告组件 · 清空商城与广告缓存"
+$sub.Text = "搜索 YY 安装位置 · 清理旧版本文件夹 · 移除广告组件 · 清空商城与广告缓存"
 $sub.Font = New-Object System.Drawing.Font("Microsoft YaHei UI", 9.5)
 $sub.ForeColor = [System.Drawing.Color]::FromArgb(219, 234, 254)
 $sub.BackColor = [System.Drawing.Color]::Transparent
@@ -449,13 +493,15 @@ function MakeButton($text, $x, $y, $w, $primary) {
     return $b
 }
 
-$btnScan    = MakeButton "扫描检测" 30 448 110 $false
-$btnClean   = MakeButton "一键清理" 150 448 140 $true
-$btnOpen    = MakeButton "打开 YY 目录" 300 448 120 $false
-$btnBak     = MakeButton "查看备份" 430 448 100 $false
-$btnRestore = MakeButton "还原备份" 540 448 100 $false
-$btnClose   = MakeButton "关闭" 650 448 110 $false
+$btnScan    = MakeButton "扫描检测" 30 448 90 $false
+$btnSearch  = MakeButton "搜索 YY" 130 448 90 $false
+$btnClean   = MakeButton "一键清理" 230 448 130 $true
+$btnOpen    = MakeButton "打开 YY 目录" 370 448 100 $false
+$btnBak     = MakeButton "查看备份" 480 448 90 $false
+$btnRestore = MakeButton "还原备份" 580 448 90 $false
+$btnClose   = MakeButton "关闭" 680 448 90 $false
 $form.Controls.Add($btnScan)
+$form.Controls.Add($btnSearch)
 $form.Controls.Add($btnClean)
 $form.Controls.Add($btnOpen)
 $form.Controls.Add($btnBak)
@@ -500,6 +546,14 @@ function Refresh-List {
 
     $keepName = "未检测到"
     if ($null -ne $st.Keep) { $keepName = $st.Keep.Name }
+
+    $yyPathStatus = "未搜索"
+    $yyPathColor = [System.Drawing.Color]::FromArgb(107, 114, 128)
+    if ($YyRoot -and (Test-Path -LiteralPath $YyRoot)) {
+        $yyPathStatus = $YyRoot
+        $yyPathColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
+    }
+    AddRow "YY 安装路径" $yyPathStatus "-" $yyPathStatus $yyPathColor
 
     if ($st.Old.Count -gt 0) {
         $names = ($st.Old | ForEach-Object { $_.Name }) -join "、"
@@ -635,6 +689,31 @@ $btnScan.Add_Click({
     } finally {
         $form.Cursor = "Default"
         $btnScan.Enabled = $true
+    }
+})
+
+$btnSearch.Add_Click({
+    $btnSearch.Enabled = $false
+    $form.Cursor = "WaitCursor"
+    try {
+        $found = Search-YyPath
+        if ($null -ne $found) {
+            $YyRoot = $found
+            Log ("已保存 YY 路径：" + $found)
+            Refresh-List
+            $logBox.AppendText("已找到 YY：`r`n" + $found + "`r`n")
+            $btnClean.Enabled = $true
+            [void][System.Windows.Forms.MessageBox]::Show("已找到 YY 安装位置：`r`n" + $found + "`r`n`r`n后续点「一键清理」即可直接清理。", "搜索完成", "OK", "Information")
+        } else {
+            $logBox.AppendText("没找到 YY，请确认已安装 YY。`r`n")
+            [void][System.Windows.Forms.MessageBox]::Show("没找到 YY 安装位置。请确认 YY 已安装，或手动打开 YY 目录后重试。", "未找到", "OK", "Warning")
+        }
+    } catch {
+        $logBox.AppendText("搜索出错：" + $_.Exception.Message + "`r`n")
+        Log ("搜索出错：" + $_.Exception.Message)
+    } finally {
+        $form.Cursor = "Default"
+        $btnSearch.Enabled = $true
     }
 })
 

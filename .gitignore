@@ -1,4 +1,5 @@
 *.log
 *.txt
+!YY路径.txt
 备份/
 界面预览.png
